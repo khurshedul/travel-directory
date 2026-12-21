@@ -6,14 +6,15 @@ const SCOPES = [
   "https://www.googleapis.com/auth/calendar.events",
 ];
 const FOLDER_NAME = "Travel Directory";
-const TRIPS_FILE = "trips.json";
 const SESSION_KEY = "td-session";
 const DRIVE = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
+const EVENTS = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+const DAY = 24 * 60 * 60 * 1000;
 
 let session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
 let folderId = null;
-let tripsFileId = null;
+let jsonFileIds = {};
 
 export class AuthError extends Error {
   constructor() {
@@ -54,7 +55,7 @@ export async function signOut() {
 function forgetSession() {
   session = null;
   folderId = null;
-  tripsFileId = null;
+  jsonFileIds = {};
   localStorage.removeItem(SESSION_KEY);
 }
 
@@ -102,17 +103,17 @@ async function ensureFolder() {
   return folderId;
 }
 
-export async function loadTrips() {
+export async function loadJson(name) {
   const folder = await ensureFolder();
-  tripsFileId = await findFile(`name='${TRIPS_FILE}' and '${folder}' in parents`);
-  if (!tripsFileId) return [];
-  return (await gfetch(`${DRIVE}/${tripsFileId}?alt=media`)).json();
+  jsonFileIds[name] = await findFile(`name='${name}' and '${folder}' in parents`);
+  if (!jsonFileIds[name]) return [];
+  return (await gfetch(`${DRIVE}/${jsonFileIds[name]}?alt=media`)).json();
 }
 
-export async function saveTrips(trips) {
-  const data = JSON.stringify(trips);
-  if (tripsFileId) {
-    await gfetch(`${UPLOAD}/${tripsFileId}?uploadType=media`, {
+export async function saveJson(name, value) {
+  const data = JSON.stringify(value);
+  if (jsonFileIds[name]) {
+    await gfetch(`${UPLOAD}/${jsonFileIds[name]}?uploadType=media`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: data,
@@ -120,9 +121,9 @@ export async function saveTrips(trips) {
     return;
   }
   const folder = await ensureFolder();
-  const { body, headers } = multipart({ name: TRIPS_FILE, parents: [folder] }, data, "application/json");
+  const { body, headers } = multipart({ name, parents: [folder] }, data, "application/json");
   const res = await gfetch(`${UPLOAD}?uploadType=multipart&fields=id`, { method: "POST", headers, body });
-  tripsFileId = (await res.json()).id;
+  jsonFileIds[name] = (await res.json()).id;
 }
 
 export async function uploadFile(file) {
@@ -137,6 +138,14 @@ export async function uploadFile(file) {
   return res.json();
 }
 
+export async function trashFile(fileId) {
+  await gfetch(`${DRIVE}/${fileId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ trashed: true }),
+  });
+}
+
 export async function downloadBase64(fileId) {
   const blob = await (await gfetch(`${DRIVE}/${fileId}?alt=media`)).blob();
   const dataUrl = await new Promise((resolve, reject) => {
@@ -148,8 +157,17 @@ export async function downloadBase64(fileId) {
   return dataUrl.slice(dataUrl.indexOf(",") + 1);
 }
 
-function shiftIso(iso, ms, length) {
-  return new Date(new Date(`${iso}Z`).getTime() + ms).toISOString().slice(0, length);
+export function addDays(date, days) {
+  return new Date(new Date(`${date}T00:00:00Z`).getTime() + days * DAY).toISOString().slice(0, 10);
+}
+
+async function createEvent(event) {
+  const res = await gfetch(EVENTS, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(event),
+  });
+  return (await res.json()).id;
 }
 
 export async function addToCalendar(trip, onAdded) {
@@ -160,19 +178,25 @@ export async function addToCalendar(trip, onAdded) {
       const event = { summary: item.title, location: item.place, description: item.notes };
       if (/^\d{2}:\d{2}$/.test(item.time)) {
         const start = `${day.date}T${item.time}:00`;
+        const end = new Date(new Date(`${start}Z`).getTime() + 60 * 60 * 1000).toISOString().slice(0, 19);
         event.start = { dateTime: start, timeZone };
-        event.end = { dateTime: shiftIso(start, 60 * 60 * 1000, 19), timeZone };
+        event.end = { dateTime: end, timeZone };
       } else {
         event.start = { date: day.date };
-        event.end = { date: shiftIso(`${day.date}T00:00:00`, 24 * 60 * 60 * 1000, 10) };
+        event.end = { date: addDays(day.date, 1) };
       }
-      const res = await gfetch("https://www.googleapis.com/calendar/v3/calendars/primary/events", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(event),
-      });
-      item.calendarEventId = (await res.json()).id;
+      item.calendarEventId = await createEvent(event);
       await onAdded();
     }
   }
+}
+
+export async function addExpiryReminder(doc, today) {
+  const remindOn = [addDays(doc.expiryDate, -30), today].sort().pop();
+  return createEvent({
+    summary: `${doc.title} expires on ${doc.expiryDate}`,
+    description: "Reminder from Travel Directory.",
+    start: { date: remindOn },
+    end: { date: addDays(remindOn, 1) },
+  });
 }

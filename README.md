@@ -1,14 +1,13 @@
 # Travel Directory
 
-Android app (Capacitor) for planning trips with AI.
+Android app (Capacitor) for travel documents and trips.
 
-- The traveler says where they want to go; AI (Claude) suggests a day-by-day plan they can revise and approve.
-- Approved trips are saved as `trips.json` in a **Travel Directory** folder in the user's Google Drive. Tickets and photos are uploaded to the same folder.
-- AI reads a ticket/booking (PDF or image) and can add it to the itinerary.
-- The itinerary can be sent to Google Calendar. Stops are shown on a map (OpenStreetMap) with an "Open in Google Maps" link.
-- Chat answers questions about the user's own trips.
+- **Docs**: passport, visa, NID, tickets and hotel bookings (photo or PDF) are uploaded to a **Travel Directory** folder in the user's Google Drive. Category filter, search, AI reading (number, holder, expiry, travel date) and an expiry reminder in Google Calendar 30 days before.
+- **Trips**: plan by chatting with AI (Azure OpenAI) and approve, or create a trip yourself and add stops. Stops are shown on a map (OpenStreetMap; typed places are located with Nominatim) and can be sent to Google Calendar. Tickets and hotels from Docs can be added to a trip.
+- **Chat**: questions about the user's own trips and documents.
+- Data lives in the user's Drive as `docs.json` and `trips.json`.
 
-The app needs no hosting. Only the AI proxy in `api/` runs online: an Azure Function that reads the Anthropic API key from Key Vault, so the key is never inside the APK. It accepts only requests that carry a valid Google token issued to this app's OAuth clients.
+The app needs no hosting. Only the AI proxy in `api/` runs online: an Azure Function that reads the Azure OpenAI key from Key Vault, so the key is never inside the APK. It accepts only requests that carry a valid Google token issued to this app's OAuth clients.
 
 ## Layout
 
@@ -39,22 +38,23 @@ The app needs no hosting. Only the AI proxy in `api/` runs online: an Azure Func
 
 Region: use one your subscription allows (e.g. Central India).
 
-1. **Key Vault** → Secrets → Generate/Import: name `anthropic-api-key`, value = an API key from https://console.anthropic.com (Settings → API keys).
+1. **Azure OpenAI** resource with a `gpt-4.1-mini` deployment. Its endpoint and key are kept in **Key Vault** as secrets `AI--Endpoint` and `AI--ApiKey` (the same ones ClinicalDocs uses in `myclinicalvault`).
 2. **Function App** → Create → **Flex Consumption**, runtime **Node.js 22**.
 3. Function App → **Identity** → System assigned → **On**.
-4. Key Vault → **Access control (IAM)** → Add role assignment → **Key Vault Secrets User** → the Function App's identity.
+4. Give that identity read access to the vault's secrets. `myclinicalvault` uses access policies: Key Vault → **Access policies** → Create → Secret permissions **Get** → the Function App. (A vault using Azure RBAC instead: **Access control (IAM)** → **Key Vault Secrets User**.)
 5. Function App → **Environment variables** → add:
-   - `ANTHROPIC_API_KEY` = `@Microsoft.KeyVault(SecretUri=https://<your-vault>.vault.azure.net/secrets/anthropic-api-key/)`
+   - `AZURE_OPENAI_ENDPOINT` = `@Microsoft.KeyVault(SecretUri=https://<your-vault>.vault.azure.net/secrets/AI--Endpoint/)`
+   - `AZURE_OPENAI_API_KEY` = `@Microsoft.KeyVault(SecretUri=https://<your-vault>.vault.azure.net/secrets/AI--ApiKey/)`
    - `GOOGLE_CLIENT_IDS` = `<web client id>,<android client id>`
-6. Leave the Function App's **CORS** list empty; the function sends its own CORS headers.
-7. Deploy (needs [Azure Functions Core Tools](https://learn.microsoft.com/azure/azure-functions/functions-run-local)):
+6. Function App → **CORS** → allowed origins `https://localhost` (the Android app) and `http://localhost:5173` (browser testing). The Functions host answers CORS itself, so the code sends no CORS headers.
+7. Deploy: zip `host.json`, `package.json`, `src/` and `node_modules/` from `api/` (after `npm install --omit=dev`) and run
    ```
-   cd api
-   npm install
-   func azure functionapp publish <function-app-name>
+   az functionapp deployment source config-zip -g <resource-group> -n <function-app-name> --src api-deploy.zip
    ```
 
-The proxy uses `claude-opus-5-5`. Chat has server-side refusal fallback turned on.
+Current deployment: Function App `travel-directory-ai-kb` (resource group `AIRG`, Central India, Flex Consumption), URL `https://travel-directory-ai-kb.azurewebsites.net/api`.
+
+The proxy uses the `gpt-4.1-mini` deployment (API version `2025-04-01-preview`) with structured outputs for plans and documents.
 
 ### 3. App config
 

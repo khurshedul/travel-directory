@@ -39,6 +39,29 @@ button.ghost { background: transparent; color: var(--muted); }
 button:disabled { opacity: 0.6; cursor: default; }
 button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible { outline: 3px solid #f0a500; outline-offset: 2px; }
 
+a.button {
+  display: inline-block; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--card); color: var(--text); text-decoration: none;
+}
+
+.form { display: grid; gap: 8px; margin: 8px 0; }
+.form label { display: grid; gap: 4px; font-size: 0.9rem; color: var(--muted); }
+.form label input, .form label select { margin: 0; color: var(--text); }
+select { font: inherit; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+
+.chips { display: flex; gap: 6px; overflow-x: auto; margin: 0 0 12px; padding-bottom: 4px; }
+.chip { padding: 6px 12px; border-radius: 999px; white-space: nowrap; }
+.chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+.doc { display: grid; gap: 6px; }
+.doc-head { display: flex; gap: 8px; align-items: center; }
+.badge { font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; background: #e3f2f1; color: var(--primary); font-weight: 600; }
+.expiry { font-size: 0.9rem; font-weight: 600; }
+.expiry.ok { color: #2e7d32; }
+.expiry.warn { color: #b26a00; }
+.expiry.bad { color: #c62828; }
+.grow { flex: 1; }
+
 textarea, input {
   font: inherit; width: 100%; padding: 10px;
   border: 1px solid var(--border); border-radius: 8px; background: #fff; margin-bottom: 8px;

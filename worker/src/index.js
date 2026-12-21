@@ -1,6 +1,7 @@
-const TEXT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const TEXT_MODEL = "@cf/openai/gpt-oss-120b";
 const VISION_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const ORIGINS = ["https://localhost", "http://localhost:5173"];
+const BANGLA = /[\u0980-\u09FF]/;
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 
 const str = { type: "string" };
@@ -29,7 +30,7 @@ Dates are YYYY-MM-DD. If the traveler gives no dates, start on the day after the
 Times are local 24-hour HH:MM, or an empty string for flexible items.
 Give each item the real place name with its approximate latitude and longitude, or null for both when it has no fixed place.
 timeZone is the IANA time zone of the destination.
-Plan 3 to 5 items for each day, with real places, and keep every place on the date the traveler gives for it.
+Plan 3 to 6 items for each day, with real places. Cover the destination's must-see and most popular places, the ones travelers post and share online most, including famous nearby islands and day trips, as far as the days allow. Keep every place on the date the traveler gives for it.
 Keep the summary to two or three sentences. Write in the language the traveler used.
 Reply with only JSON in this shape, and no other text:
 ${JSON.stringify({
@@ -52,13 +53,17 @@ Put anything else useful (seat, room, visa type, entries allowed) in notes.
 Reply with only one JSON object with exactly these keys, and no other text: category, title, number, holder, expiryDate, travelDate, travelTime, place, lat, lng, notes.`;
 
 const CHAT_SYSTEM = `You help a traveler with questions about their own trips and travel documents. Both are below as JSON.
-Answer briefly, in the language they write in. If the answer is not in their data, say so, then give general advice.`;
+Answer briefly, in plain text without Markdown, in the language they write in. If the answer is not in their data, say so, then give general advice.`;
 
 class HttpError extends Error {
   constructor(status, message) {
     super(message);
     this.status = status;
   }
+}
+
+function replyText(result) {
+  return result.response ?? result.choices?.[0]?.message?.content ?? "";
 }
 
 function readJson(response) {
@@ -75,6 +80,9 @@ async function plan(body, env) {
   if (typeof body.request !== "string" || !body.request.trim()) throw new HttpError(400, "request is required");
   let text = `Today is ${body.today}.\n\nTraveler's request:\n${body.request}`;
   if (body.startDate) text += `\n\nThe journey starts on ${body.startDate}; day 1 is that date. Keep every place on the date given for it.`;
+  if (BANGLA.test(`${body.request} ${body.feedback ?? ""}`)) {
+    text += "\n\nThe traveler writes in Bangla: write the title, summary, item titles and notes in Bangla.";
+  }
   if (body.previousPlan && body.feedback) {
     text += `\n\nCurrent plan:\n${JSON.stringify(body.previousPlan)}\n\nChange the plan like this:\n${body.feedback}`;
   }
@@ -82,8 +90,8 @@ async function plan(body, env) {
     { role: "system", content: PLAN_SYSTEM },
     { role: "user", content: text },
   ];
-  const result = await env.AI.run(TEXT_MODEL, { messages, max_tokens: 6000 });
-  return { plan: readJson(result.response) };
+  const result = await env.AI.run(TEXT_MODEL, { messages, max_tokens: 8000, reasoning_effort: "low" });
+  return { plan: readJson(replyText(result)) };
 }
 
 async function extract(body, env) {
@@ -109,9 +117,10 @@ async function extract(body, env) {
     { role: "system", content: EXTRACT_SYSTEM },
     { role: "user", content },
   ];
-  const options = { messages, max_tokens: 1000 };
+  const options = { messages, max_tokens: 3000 };
   if (model === VISION_MODEL) options.response_format = { type: "json_schema", json_schema: DOC_SCHEMA };
-  const doc = readJson((await env.AI.run(model, options)).response);
+  else options.reasoning_effort = "low";
+  const doc = readJson(replyText(await env.AI.run(model, options)));
   for (const key of ["title", "number", "holder", "expiryDate", "travelDate", "travelTime", "place", "notes"]) doc[key] = String(doc[key] ?? "");
   doc.category = String(doc.category).toLowerCase();
   if (!DOC_SCHEMA.properties.category.enum.includes(doc.category)) doc.category = "other";
@@ -125,8 +134,8 @@ async function chat(body, env) {
   );
   if (!valid || messages[0].role !== "user") throw new HttpError(400, "messages must be user/assistant text, starting with user");
   const system = `${CHAT_SYSTEM}\n\n${JSON.stringify({ trips: body.trips ?? [], documents: body.docs ?? [] })}`;
-  const result = await env.AI.run(TEXT_MODEL, { messages: [{ role: "system", content: system }, ...messages], max_tokens: 1500 });
-  return { reply: result.response ?? "" };
+  const result = await env.AI.run(TEXT_MODEL, { messages: [{ role: "system", content: system }, ...messages], max_tokens: 3000, reasoning_effort: "low" });
+  return { reply: replyText(result) };
 }
 
 async function googleUser(request, env) {

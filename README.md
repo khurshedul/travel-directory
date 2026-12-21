@@ -37,7 +37,7 @@ The app needs no hosting. Only the AI proxy in `worker/` runs online: a Cloudfla
 
 ### 2. Cloudflare (AI proxy, free)
 
-Models: `@cf/meta/llama-3.3-70b-instruct-fp8-fast` for plans, chat and PDFs (PDFs are turned into text with `env.AI.toMarkdown`), `@cf/meta/llama-4-scout-17b-16e-instruct` for photos. The Workers Free plan includes 10,000 neurons a day (reset 00:00 UTC); after that, AI requests fail until the next day and the app says so.
+Models: `@cf/openai/gpt-oss-120b` (reasoning effort low) for plans, chat and PDFs (PDFs are turned into text with `env.AI.toMarkdown`), `@cf/meta/llama-4-scout-17b-16e-instruct` for photos. The Workers Free plan includes 10,000 neurons a day (reset 00:00 UTC); after that, AI requests fail until the next day and the app says so.
 
 1. `npx wrangler login` (a free Cloudflare account; the account needs a workers.dev subdomain).
 2. Put your web and Android client IDs in `GOOGLE_CLIENT_IDS` in `worker/wrangler.jsonc`. CORS allows `https://localhost` (the Android app) and `http://localhost:5173` (browser testing).

@@ -13,7 +13,7 @@ const EVENTS = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 const DAY = 24 * 60 * 60 * 1000;
 
 let session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
-let folderId = null;
+let folderPromise = null;
 let jsonFileIds = {};
 
 export class AuthError extends Error {
@@ -54,7 +54,7 @@ export async function signOut() {
 
 function forgetSession() {
   session = null;
-  folderId = null;
+  folderPromise = null;
   jsonFileIds = {};
   localStorage.removeItem(SESSION_KEY);
 }
@@ -89,18 +89,23 @@ function multipart(metadata, data, mimeType) {
   return { body, headers: { "Content-Type": `multipart/related; boundary=${boundary}` } };
 }
 
-async function ensureFolder() {
-  if (folderId) return folderId;
-  folderId = await findFile(`name='${FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder'`);
-  if (!folderId) {
-    const res = await gfetch(DRIVE, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: FOLDER_NAME, mimeType: "application/vnd.google-apps.folder" }),
-    });
-    folderId = (await res.json()).id;
-  }
-  return folderId;
+async function findOrCreateFolder() {
+  const found = await findFile(`name='${FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder'`);
+  if (found) return found;
+  const res = await gfetch(DRIVE, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: FOLDER_NAME, mimeType: "application/vnd.google-apps.folder" }),
+  });
+  return (await res.json()).id;
+}
+
+function ensureFolder() {
+  folderPromise ??= findOrCreateFolder().catch((error) => {
+    folderPromise = null;
+    throw error;
+  });
+  return folderPromise;
 }
 
 export async function loadJson(name) {
@@ -170,25 +175,33 @@ async function createEvent(event) {
   return (await res.json()).id;
 }
 
-export async function addToCalendar(trip, onAdded) {
+function tripEvent(day, item, timeZone) {
+  const event = { summary: item.title, location: item.place, description: item.notes };
+  if (/^\d{2}:\d{2}$/.test(item.time)) {
+    const start = `${day.date}T${item.time}:00`;
+    const end = new Date(new Date(`${start}Z`).getTime() + 60 * 60 * 1000).toISOString().slice(0, 19);
+    event.start = { dateTime: start, timeZone };
+    event.end = { dateTime: end, timeZone };
+  } else {
+    event.start = { date: day.date };
+    event.end = { date: addDays(day.date, 1) };
+  }
+  return event;
+}
+
+export async function addToCalendar(trip) {
   const timeZone = trip.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
-  for (const day of trip.days) {
-    for (const item of day.items) {
-      if (item.calendarEventId) continue;
-      const event = { summary: item.title, location: item.place, description: item.notes };
-      if (/^\d{2}:\d{2}$/.test(item.time)) {
-        const start = `${day.date}T${item.time}:00`;
-        const end = new Date(new Date(`${start}Z`).getTime() + 60 * 60 * 1000).toISOString().slice(0, 19);
-        event.start = { dateTime: start, timeZone };
-        event.end = { dateTime: end, timeZone };
-      } else {
-        event.start = { date: day.date };
-        event.end = { date: addDays(day.date, 1) };
-      }
-      item.calendarEventId = await createEvent(event);
-      await onAdded();
+  const pending = trip.days.flatMap((day) => day.items.filter((item) => !item.calendarEventId).map((item) => ({ day, item })));
+  const failures = [];
+  for (let i = 0; i < pending.length; i += 5) {
+    const batch = pending.slice(i, i + 5).map(async ({ day, item }) => {
+      item.calendarEventId = await createEvent(tripEvent(day, item, timeZone));
+    });
+    for (const result of await Promise.allSettled(batch)) {
+      if (result.status === "rejected") failures.push(result.reason);
     }
   }
+  if (failures.length) throw failures[0];
 }
 
 export async function addExpiryReminder(doc, today) {

@@ -1,3 +1,4 @@
+import "@fontsource-variable/bricolage-grotesque";
 import "leaflet/dist/leaflet.css";
 import "./style.css";
 import L from "leaflet";
@@ -11,11 +12,30 @@ import { callAi } from "./ai.js";
 const TRIPS = "trips.json";
 const DOCS = "docs.json";
 const CATEGORIES = { passport: "Passport", visa: "Visa", nid: "NID", ticket: "Ticket", hotel: "Hotel", other: "Other" };
+const TITLES = { docs: "Documents", trips: "Trips", newtrip: "New trip", plan: "Plan with AI", trip: "Trip", chat: "Ask AI" };
+const NAV = [["docs", "Documents", "doc"], ["trips", "Trips", "route"], ["chat", "Ask AI", "chat"]];
+
+const ICON = {
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  doc: '<rect x="5" y="3" width="14" height="18" rx="2"/><circle cx="12" cy="10" r="3"/><path d="M9 17h6"/>',
+  route: '<circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7"/>',
+  chat: '<path d="M5 5h14v10H9l-4 4z"/>',
+  out: '<path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+};
 
 const app = document.getElementById("app");
-const state = { view: "signin", trips: [], docs: [], category: "all", editing: null, draft: null, tripId: null, chat: [] };
+const state = {
+  view: "signin", trips: [], docs: [], category: "all", editing: null, adding: false,
+  form: null, draft: null, tripId: null, chat: [],
+};
 let map = null;
 let markers = new Map();
+
+function icon(name) {
+  return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`;
+}
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -25,8 +45,17 @@ function today() {
   return new Date().toLocaleDateString("en-CA");
 }
 
+function fmtDate(date, withYear = true) {
+  if (!date) return "";
+  return new Date(`${date}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(withYear && { year: "numeric" }) });
+}
+
+function daysUntil(date) {
+  return Math.round((new Date(`${date}T00:00:00`) - new Date(`${today()}T00:00:00`)) / 86400000);
+}
+
 function value(id) {
-  return document.getElementById(id).value.trim();
+  return document.getElementById(id)?.value.trim() ?? "";
 }
 
 function toast(message) {
@@ -55,6 +84,7 @@ async function run(label, work) {
 function go(view) {
   state.view = view;
   render();
+  window.scrollTo(0, 0);
 }
 
 function currentTrip() {
@@ -90,25 +120,50 @@ function addItemToTrip(trip, date, item) {
   day.items.sort((a, b) => (a.time || "99").localeCompare(b.time || "99"));
 }
 
-function header() {
-  const tab = (view, label) => `<button data-action="${view}" class="${state.view === view ? "active" : ""}">${label}</button>`;
-  return `<header><b>Travel Directory</b><nav>${tab("docs", "Docs")}${tab("trips", "Trips")}${tab("chat", "Chat")}<button data-action="signout" aria-label="Sign out">⎋</button></nav></header>`;
+function shell(content, fab = "") {
+  const user = currentUser();
+  const nav = NAV.map(([view, label, ic]) =>
+    `<button class="nav-item ${state.view === view ? "active" : ""}" data-action="${view}">${icon(ic)}${label}</button>`).join("");
+  return `
+    <header class="appbar">
+      <button class="icon-btn" data-action="menu" aria-label="Open menu">${icon("menu")}</button>
+      <h1>${TITLES[state.view]}</h1>
+    </header>
+    <div class="scrim" data-action="closemenu" hidden></div>
+    <nav class="drawer" aria-label="Main menu" inert>
+      <div class="drawer-head">
+        <div class="crest">TD</div>
+        <b>Travel Directory</b>
+        <span>${esc(user.name)}</span>
+        <small>${esc(user.email)}</small>
+      </div>
+      ${nav}
+      <hr />
+      <button class="nav-item" data-action="signout">${icon("out")}Sign out</button>
+    </nav>
+    <main>${content}</main>
+    ${fab}`;
 }
 
 function signinView() {
   return `
-    <main class="center">
+    <main class="welcome">
+      <div class="crest big">TD</div>
       <h1>Travel Directory</h1>
-      <p>Keep your passport, visa, NID and tickets in one place, get reminded before they expire, and plan trips with or without AI.</p>
-      <button class="primary" data-action="signin">Sign in with Google</button>
+      <p>Your passport, visa, NID and tickets in one place. Get reminded before they expire, and plan trips with or without AI.</p>
+      <button class="primary wide" data-action="signin">Sign in with Google</button>
     </main>`;
 }
 
-function expiryHtml(date) {
-  if (!date) return "";
-  const days = Math.round((new Date(`${date}T00:00:00`) - new Date(`${today()}T00:00:00`)) / 86400000);
-  if (days < 0) return `<span class="expiry bad">Expired on ${esc(date)}</span>`;
-  return `<span class="expiry ${days <= 90 ? "warn" : "ok"}">Expires ${esc(date)} · ${days} days left</span>`;
+function stubSide(doc) {
+  if (doc.expiryDate) {
+    const days = daysUntil(doc.expiryDate);
+    const tone = days < 0 ? "bad" : days <= 90 ? "warn" : "ok";
+    if (days < 0) return `<div class="stub-side ${tone}"><strong>Expired</strong><span>${fmtDate(doc.expiryDate)}</span></div>`;
+    return `<div class="stub-side ${tone}"><strong>${days}</strong><span>days left</span></div>`;
+  }
+  if (doc.travelDate) return `<div class="stub-side"><strong>${fmtDate(doc.travelDate, false)}</strong><span>${esc(doc.travelTime) || "travel"}</span></div>`;
+  return `<div class="stub-side muted-side"><span>No date</span></div>`;
 }
 
 function categoryOptions(selected) {
@@ -117,47 +172,68 @@ function categoryOptions(selected) {
 
 function docEditHtml(doc) {
   return `
-    <div class="form">
+    <section class="sheet">
+      <h2>Edit document</h2>
       <label>Title<input id="edit-title" value="${esc(doc.title)}" /></label>
       <label>Category<select id="edit-category">${categoryOptions(doc.category)}</select></label>
       <label>Number<input id="edit-number" value="${esc(doc.number)}" /></label>
       <label>Expiry date<input type="date" id="edit-expiry" value="${esc(doc.expiryDate)}" /></label>
       <div class="row">
         <button class="primary" data-action="savedoc" data-id="${esc(doc.id)}">Save</button>
-        <button class="ghost" data-action="canceledit">Cancel</button>
+        <button class="text" data-action="canceledit">Cancel</button>
       </div>
-    </div>`;
+    </section>`;
 }
 
 function docCardHtml(doc) {
-  if (state.editing === doc.id) return `<section class="card">${docEditHtml(doc)}</section>`;
+  if (state.editing === doc.id) return docEditHtml(doc);
   const search = [doc.title, doc.number, doc.holder, doc.place, doc.name, CATEGORIES[doc.category]].join(" ").toLowerCase();
   const canRemind = doc.expiryDate && !doc.reminderEventId && doc.expiryDate >= today();
   const canAddToTrip = (doc.category === "ticket" || doc.category === "hotel") && doc.travelDate && state.trips.length > 0;
   const trip = state.trips.find((t) => t.id === doc.tripId);
   return `
-    <section class="card doc" data-search="${esc(search)}">
-      <div class="doc-head">
-        <span class="badge">${CATEGORIES[doc.category] || "Other"}</span>
-        <b>${esc(doc.title)}</b>
+    <article class="stub" data-search="${esc(search)}">
+      <div class="stub-body">
+        <div class="stub-main">
+          <span class="stub-cat">${CATEGORIES[doc.category] || "Other"}</span>
+          <h3>${esc(doc.title)}</h3>
+          ${doc.number ? `<p class="code">${esc(doc.number)}</p>` : ""}
+          ${doc.holder ? `<p>${esc(doc.holder)}</p>` : ""}
+          ${doc.place ? `<p class="muted">${esc(doc.place)}</p>` : ""}
+          ${doc.expiryDate ? `<p class="muted">Valid until ${fmtDate(doc.expiryDate)}</p>` : ""}
+          ${doc.reminderEventId ? `<p class="note">Reminder set in Google Calendar</p>` : ""}
+          ${trip ? `<p class="note">Added to ${esc(trip.title)}</p>` : ""}
+        </div>
+        ${stubSide(doc)}
       </div>
-      ${doc.number ? `<div class="muted">No. ${esc(doc.number)}</div>` : ""}
-      ${doc.travelDate ? `<div>${esc(doc.travelDate)} ${esc(doc.travelTime)} ${doc.place ? `· ${esc(doc.place)}` : ""}</div>` : ""}
-      ${expiryHtml(doc.expiryDate)}
-      ${doc.reminderEventId ? `<div class="muted">Reminder is in Google Calendar ✓</div>` : ""}
-      ${trip ? `<div class="muted">In trip: ${esc(trip.title)}</div>` : ""}
-      <div class="row">
-        <a class="button" href="${esc(doc.webViewLink)}" target="_blank" rel="noopener">Open</a>
-        <button data-action="readdoc" data-id="${esc(doc.id)}">Read with AI</button>
-        ${canRemind ? `<button data-action="remind" data-id="${esc(doc.id)}">Remind me</button>` : ""}
-        <button class="ghost" data-action="editdoc" data-id="${esc(doc.id)}">Edit</button>
-        <button class="ghost" data-action="deletedoc" data-id="${esc(doc.id)}">Delete</button>
+      <div class="stub-actions">
+        <a class="text" href="${esc(doc.webViewLink)}" target="_blank" rel="noopener">Open</a>
+        <button class="text" data-action="readdoc" data-id="${esc(doc.id)}">Read with AI</button>
+        ${canRemind ? `<button class="text" data-action="remind" data-id="${esc(doc.id)}">Remind me</button>` : ""}
+        <button class="text" data-action="editdoc" data-id="${esc(doc.id)}">Edit</button>
+        <button class="text danger" data-action="deletedoc" data-id="${esc(doc.id)}">Delete</button>
       </div>
       ${canAddToTrip && !trip ? `
-        <div class="row">
-          <select id="trip-for-${esc(doc.id)}">${state.trips.map((t) => `<option value="${esc(t.id)}">${esc(t.title)}</option>`).join("")}</select>
+        <div class="row stub-trip">
+          <select id="trip-for-${esc(doc.id)}" aria-label="Trip">${state.trips.map((t) => `<option value="${esc(t.id)}">${esc(t.title)}</option>`).join("")}</select>
           <button data-action="addtotrip" data-id="${esc(doc.id)}">Add to trip</button>
         </div>` : ""}
+    </article>`;
+}
+
+function addDocHtml() {
+  return `
+    <section class="sheet">
+      <h2>Add a document</h2>
+      <label>Photo or PDF<input type="file" id="doc-file" accept="image/*,application/pdf" /></label>
+      <label>Category<select id="doc-category">${categoryOptions("passport")}</select></label>
+      <label>Title<input id="doc-title" placeholder="My passport" /></label>
+      <label>Expiry date<input type="date" id="doc-expiry" /></label>
+      <p class="muted">Leave title and expiry empty if you like. Read with AI can fill them in later.</p>
+      <div class="row">
+        <button class="primary" data-action="adddoc">Upload to Google Drive</button>
+        <button class="text" data-action="closeadd">Cancel</button>
+      </div>
     </section>`;
 }
 
@@ -165,97 +241,115 @@ function docsView() {
   const chips = [["all", "All"], ...Object.entries(CATEGORIES)].map(([key, label]) =>
     `<button class="chip ${state.category === key ? "active" : ""}" data-action="filter" data-cat="${key}">${label}</button>`).join("");
   const docs = state.docs.filter((d) => state.category === "all" || d.category === state.category);
-  return `${header()}
-    <main>
-      <section class="card">
-        <h2>Add a document</h2>
-        <input type="file" id="doc-file" accept="image/*,application/pdf" />
-        <div class="form">
-          <label>Category<select id="doc-category">${categoryOptions("passport")}</select></label>
-          <label>Title (optional)<input id="doc-title" placeholder="e.g. My passport" /></label>
-          <label>Expiry date (optional)<input type="date" id="doc-expiry" /></label>
-        </div>
-        <button class="primary" data-action="adddoc">Upload to Google Drive</button>
-      </section>
-      <input id="doc-search" type="search" placeholder="Search documents" />
-      <div class="chips">${chips}</div>
-      ${docs.map(docCardHtml).join("") || `<p class="muted">No documents here yet.</p>`}
-    </main>`;
+  const empty = state.docs.length
+    ? `<p class="empty">Nothing in this category.</p>`
+    : `<div class="empty"><p>Add your passport, visa, NID or a ticket to keep it here.</p><button class="primary" data-action="openadd">Add a document</button></div>`;
+  return shell(`
+    ${state.adding ? addDocHtml() : ""}
+    <input id="doc-search" type="search" placeholder="Search by name, number or place" aria-label="Search documents" />
+    <div class="chips">${chips}</div>
+    ${docs.map(docCardHtml).join("") || empty}`,
+    state.adding ? "" : `<button class="fab" data-action="openadd" aria-label="Add a document">${icon("plus")}</button>`);
 }
 
 function tripsView() {
-  const trips = state.trips.map((t) => `
-    <button class="trip" data-action="open" data-id="${esc(t.id)}">
-      <b>${esc(t.title)}</b>
-      <small>${esc(t.destination)} · ${esc(t.startDate)} → ${esc(t.endDate)}</small>
-    </button>`).join("");
-  return `${header()}
-    <main>
-      <section class="card">
-        <h2>New trip</h2>
-        <div class="row">
-          <button class="primary" data-action="planai">Plan with AI</button>
-          <button data-action="manual">Create it myself</button>
+  const trips = state.trips.map((t) => {
+    const days = t.days.length;
+    return `
+      <button class="stub trip" data-action="open" data-id="${esc(t.id)}">
+        <div class="stub-body">
+          <div class="stub-main">
+            <span class="stub-cat">${esc(t.destination) || "Trip"}</span>
+            <h3>${esc(t.title)}</h3>
+            <p class="muted">${fmtDate(t.startDate)} to ${fmtDate(t.endDate)}</p>
+          </div>
+          <div class="stub-side"><strong>${days}</strong><span>${days === 1 ? "day" : "days"}</span></div>
         </div>
-      </section>
-      <h2>My trips</h2>
-      ${trips || `<p class="muted">No trips yet.</p>`}
-    </main>`;
+      </button>`;
+  }).join("");
+  return shell(`
+    ${trips || `<div class="empty"><p>No trips yet. Add the places and dates, then let AI plan it or make it yourself.</p></div>`}`,
+    `<button class="fab" data-action="newtrip" aria-label="New trip">${icon("plus")}</button>`);
+}
+
+function readForm() {
+  const form = state.form;
+  if (!form || !document.getElementById("form-end")) return;
+  form.legs.forEach((leg, i) => {
+    leg.place = value(`leg-place-${i}`);
+    leg.date = value(`leg-date-${i}`);
+  });
+  form.end = value("form-end");
+  form.prefs = value("form-prefs");
+}
+
+function newTripView() {
+  const { legs, end, prefs } = state.form;
+  const rows = legs.map((leg, i) => `
+    <section class="leg">
+      <div class="leg-head">
+        <span class="leg-dot" aria-hidden="true"></span>
+        <b>${i === 0 ? "First stop" : `Stop ${i + 1}`}</b>
+        ${legs.length > 1 ? `<button class="icon-btn small" data-action="removeleg" data-leg="${i}" aria-label="Remove this stop">${icon("close")}</button>` : ""}
+      </div>
+      <label>Location<input id="leg-place-${i}" value="${esc(leg.place)}" placeholder="${i === 0 ? "Sylhet" : "Cox's Bazar"}" /></label>
+      <label>${i === 0 ? "Journey starts" : "Arrive on"}<input type="date" id="leg-date-${i}" value="${esc(leg.date)}" /></label>
+      <div class="places">
+        <span class="label">Places to visit</span>
+        ${leg.stops.map((s, j) => `<span class="place-chip">${esc(s)}<button data-action="removeplace" data-leg="${i}" data-stop="${j}" aria-label="Remove ${esc(s)}">${icon("close")}</button></span>`).join("")}
+        <div class="row">
+          <input id="leg-stop-${i}" placeholder="${i === 0 ? "Ratargul" : "Inani Beach"}" aria-label="Place to visit" />
+          <button data-action="addplace" data-leg="${i}">Add</button>
+        </div>
+      </div>
+    </section>`).join("");
+  return shell(`
+    <div class="legs">${rows}</div>
+    <button class="add-more" data-action="addleg">${icon("plus")}Add more</button>
+    <section class="sheet">
+      <label>Back home on<input type="date" id="form-end" value="${esc(end)}" /></label>
+      <label>What do you like? (for AI)<textarea id="form-prefs" rows="2" placeholder="Tea gardens, local food, not too much walking">${esc(prefs)}</textarea></label>
+      <div class="row">
+        <button class="primary" data-action="planai">Plan with AI</button>
+        <button data-action="createtrip">Create without AI</button>
+      </div>
+    </section>`);
 }
 
 function daysHtml(days, editable) {
   return days.map((day, d) => `
-    <section class="card">
-      <h3>Day ${d + 1} · ${esc(day.date)}</h3>
-      <ul class="items">
+    <section class="day">
+      <h3><span>Day ${d + 1}</span> ${fmtDate(day.date)}</h3>
+      <ol class="timeline">
         ${day.items.map((item, i) => `
           <li ${editable ? `data-action="focus" data-key="${d}-${i}"` : ""}>
-            <span class="time">${esc(item.time) || "—"}</span>
+            ${item.time ? `<span class="time">${esc(item.time)}</span>` : ""}
             <div class="grow">
               <b>${esc(item.title)}</b>
-              ${item.place ? `<div class="muted">${esc(item.place)}</div>` : ""}
+              ${item.place && item.place !== item.title ? `<div class="muted">${esc(item.place)}</div>` : ""}
               ${item.notes ? `<div class="notes">${esc(item.notes)}</div>` : ""}
               ${editable && item.place ? `<a href="${mapsLink(item.place)}" target="_blank" rel="noopener">Open in Google Maps</a>` : ""}
             </div>
-            ${editable ? `<button class="ghost" data-action="removestop" data-key="${d}-${i}" aria-label="Remove stop">✕</button>` : ""}
-          </li>`).join("") || `<li class="muted">Nothing planned.</li>`}
-      </ul>
+            ${editable ? `<button class="icon-btn small" data-action="removestop" data-key="${d}-${i}" aria-label="Remove ${esc(item.title)}">${icon("close")}</button>` : ""}
+          </li>`).join("") || `<li class="muted free">Free day</li>`}
+      </ol>
     </section>`).join("");
 }
 
 function planView() {
   const { messages, plan } = state.draft;
   const bubbles = messages.map((m) => `<div class="msg ${m.role}">${esc(m.text)}</div>`).join("");
-  return `${header()}
-    <main class="chat">
-      <div class="messages">${bubbles || `<p class="muted">Tell the AI where you want to go, for how many days, and what you like.</p>`}</div>
-      ${plan ? daysHtml(plan.days, false) : ""}
-      <div class="row">
-        <input id="plan-input" placeholder="${plan ? "Ask for changes…" : "e.g. 4 days in Cox's Bazar in January, beaches and seafood"}" />
-        <button class="primary" data-action="plansend">Send</button>
-      </div>
-      <div class="row">
-        ${plan ? `<button class="primary" data-action="approve">Approve plan</button>` : ""}
-        <button class="ghost" data-action="discard">${plan ? "Discard" : "Cancel"}</button>
-      </div>
-    </main>`;
-}
-
-function manualView() {
-  return `${header()}
-    <main>
-      <section class="card form">
-        <h2>Create a trip</h2>
-        <label>Title<input id="m-title" placeholder="e.g. Sylhet with family" /></label>
-        <label>Destination<input id="m-dest" placeholder="e.g. Sylhet" /></label>
-        <label>Start date<input type="date" id="m-start" /></label>
-        <label>End date<input type="date" id="m-end" /></label>
-        <div class="row">
-          <button class="primary" data-action="createtrip">Create trip</button>
-          <button class="ghost" data-action="trips">Cancel</button>
-        </div>
-      </section>
-    </main>`;
+  return shell(`
+    <div class="messages">${bubbles}</div>
+    ${plan ? `<section class="hero"><h2>${esc(plan.title)}</h2><p>${fmtDate(plan.startDate)} to ${fmtDate(plan.endDate)}</p></section>${daysHtml(plan.days, false)}` : ""}
+    <div class="composer">
+      <input id="plan-input" placeholder="Ask for changes, e.g. one more day in Sylhet" aria-label="Ask for changes" />
+      <button class="primary" data-action="plansend">Send</button>
+    </div>
+    <div class="row">
+      ${plan ? `<button class="primary" data-action="approve">Save this trip</button>` : ""}
+      <button class="text" data-action="discard">Discard</button>
+    </div>`);
 }
 
 function tripView() {
@@ -263,45 +357,42 @@ function tripView() {
   const items = trip.days.flatMap((d) => d.items);
   const allAdded = items.length > 0 && items.every((i) => i.calendarEventId);
   const docs = state.docs.filter((d) => d.tripId === trip.id);
-  return `${header()}
-    <main>
-      <section class="card">
-        <h2>${esc(trip.title)}</h2>
-        <p class="muted">${esc(trip.destination)} · ${esc(trip.startDate)} → ${esc(trip.endDate)}</p>
-        ${trip.summary ? `<p>${esc(trip.summary)}</p>` : ""}
-        <div class="row">
-          <button class="primary" data-action="calendar" ${allAdded || !items.length ? "disabled" : ""}>${allAdded ? "In Google Calendar ✓" : "Add to Google Calendar"}</button>
-          <button class="ghost" data-action="deletetrip">Delete trip</button>
-        </div>
-      </section>
-      <div id="map"></div>
-      ${daysHtml(trip.days, true)}
-      <section class="card form">
-        <h3>Add a stop</h3>
-        <label>Day<select id="stop-day">${trip.days.map((d, i) => `<option value="${esc(d.date)}">Day ${i + 1} · ${esc(d.date)}</option>`).join("")}</select></label>
-        <label>Time (optional)<input type="time" id="stop-time" /></label>
-        <label>What<input id="stop-title" placeholder="e.g. Lunch, Ratargul boat ride" /></label>
-        <label>Place<input id="stop-place" placeholder="e.g. Ratargul Swamp Forest" /></label>
-        <button class="primary" data-action="addstop">Add stop</button>
-      </section>
-      ${docs.length ? `<section class="card"><h3>Documents</h3><ul class="files">${docs.map((d) => `<li><a href="${esc(d.webViewLink)}" target="_blank" rel="noopener">${esc(d.title)}</a></li>`).join("")}</ul></section>` : ""}
-    </main>`;
+  return shell(`
+    <section class="hero">
+      <span class="stub-cat">${esc(trip.destination)}</span>
+      <h2>${esc(trip.title)}</h2>
+      <p>${fmtDate(trip.startDate)} to ${fmtDate(trip.endDate)}</p>
+      ${trip.summary ? `<p class="muted">${esc(trip.summary)}</p>` : ""}
+      <div class="row">
+        <button class="primary" data-action="calendar" ${allAdded || !items.length ? "disabled" : ""}>${allAdded ? "In Google Calendar" : "Add to Google Calendar"}</button>
+        <button class="text danger" data-action="deletetrip">Delete trip</button>
+      </div>
+    </section>
+    <div id="map"></div>
+    ${daysHtml(trip.days, true)}
+    <section class="sheet">
+      <h2>Add a stop</h2>
+      <label>Day<select id="stop-day">${trip.days.map((d, i) => `<option value="${esc(d.date)}">Day ${i + 1}, ${fmtDate(d.date)}</option>`).join("")}</select></label>
+      <label>Time<input type="time" id="stop-time" /></label>
+      <label>What<input id="stop-title" placeholder="Boat ride" /></label>
+      <label>Place<input id="stop-place" placeholder="Ratargul Swamp Forest" /></label>
+      <button class="primary" data-action="addstop">Add stop</button>
+    </section>
+    ${docs.length ? `<section class="sheet"><h2>Documents</h2>${docs.map((d) => `<a class="doc-link" href="${esc(d.webViewLink)}" target="_blank" rel="noopener">${esc(d.title)}</a>`).join("")}</section>` : ""}`);
 }
 
 function chatView() {
   const messages = state.chat.map((m) => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("");
-  return `${header()}
-    <main class="chat">
-      <div class="messages">${messages || `<p class="muted">Ask anything about your trips and documents.</p>`}</div>
-      <div class="row">
-        <input id="ask" placeholder="e.g. When does my visa expire?" />
-        <button class="primary" data-action="send">Send</button>
-      </div>
-    </main>`;
+  return shell(`
+    <div class="messages">${messages || `<p class="empty">Ask about your trips and documents, like when your visa expires or what is planned for day 2.</p>`}</div>
+    <div class="composer">
+      <input id="ask" placeholder="When does my visa expire?" aria-label="Your question" />
+      <button class="primary" data-action="send">Send</button>
+    </div>`);
 }
 
 function drawMap(trip) {
-  map = L.map("map");
+  map = L.map("map", { zoomControl: false });
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
     attribution: "&copy; OpenStreetMap contributors",
@@ -309,7 +400,7 @@ function drawMap(trip) {
   markers = new Map();
   trip.days.forEach((day, d) => day.items.forEach((item, i) => {
     if (typeof item.lat !== "number" || typeof item.lng !== "number") return;
-    const marker = L.circleMarker([item.lat, item.lng], { radius: 8 })
+    const marker = L.circleMarker([item.lat, item.lng], { radius: 8, color: "#0d3b30", weight: 3, fillColor: "#c9a227", fillOpacity: 1 })
       .bindPopup(`<b>${esc(item.title)}</b><br>${esc(item.place)}`)
       .addTo(map);
     markers.set(`${d}-${i}`, marker);
@@ -325,9 +416,16 @@ function render() {
     map = null;
   }
   if (!currentUser()) state.view = "signin";
-  const views = { signin: signinView, docs: docsView, trips: tripsView, plan: planView, manual: manualView, trip: tripView, chat: chatView };
+  const views = { signin: signinView, docs: docsView, trips: tripsView, newtrip: newTripView, plan: planView, trip: tripView, chat: chatView };
   app.innerHTML = views[state.view]();
   if (state.view === "trip") drawMap(currentTrip());
+}
+
+function setMenu(open) {
+  document.querySelector(".drawer").classList.toggle("open", open);
+  document.querySelector(".drawer").inert = !open;
+  document.querySelector(".scrim").hidden = !open;
+  if (open) document.querySelector(".drawer .nav-item").focus();
 }
 
 async function saveDocs() {
@@ -338,24 +436,56 @@ async function saveTrips() {
   await saveJson(TRIPS, state.trips);
 }
 
+function formRequest(form) {
+  const lines = form.legs.map((leg, i) => {
+    const places = leg.stops.length ? `; must visit: ${leg.stops.join(", ")}` : "";
+    return `- ${leg.place}, ${i === 0 ? "starting" : "arriving"} ${leg.date}${places}`;
+  });
+  return [
+    `Places and dates:\n${lines.join("\n")}`,
+    form.end ? `Back home on ${form.end}.` : "",
+    form.prefs ? `What I like: ${form.prefs}` : "",
+  ].filter(Boolean).join("\n");
+}
+
+function checkForm() {
+  readForm();
+  const form = state.form;
+  if (form.legs.some((leg) => !leg.place)) return "Write a location for every stop.";
+  if (!form.legs[0].date) return "Choose when the journey starts.";
+  form.legs.forEach((leg, i) => { if (!leg.date) leg.date = form.legs[i - 1].date; });
+  if (form.legs.some((leg, i) => i > 0 && leg.date < form.legs[i - 1].date)) return "Stops must be in date order.";
+  if (form.end && form.end < form.legs.at(-1).date) return "The return date is before the last stop.";
+  return null;
+}
+
 const actions = {
   signin: () => run("Signing in…", async () => {
     await signIn();
-    state.docs = await loadJson(DOCS);
-    state.trips = await loadJson(TRIPS);
+    [state.docs, state.trips] = await Promise.all([loadJson(DOCS), loadJson(TRIPS)]);
     state.view = "docs";
   }),
   signout: async () => {
     await signOut();
-    Object.assign(state, { view: "signin", trips: [], docs: [], editing: null, draft: null, tripId: null, chat: [] });
+    Object.assign(state, { view: "signin", trips: [], docs: [], editing: null, adding: false, form: null, draft: null, tripId: null, chat: [] });
     render();
   },
+  menu: () => setMenu(true),
+  closemenu: () => setMenu(false),
   docs: () => go("docs"),
   trips: () => go(state.draft ? "plan" : "trips"),
   chat: () => go("chat"),
 
   filter: (el) => {
     state.category = el.dataset.cat;
+    render();
+  },
+  openadd: () => {
+    state.adding = true;
+    go("docs");
+  },
+  closeadd: () => {
+    state.adding = false;
     render();
   },
   adddoc: () => {
@@ -366,14 +496,15 @@ const actions = {
     const expiryDate = value("doc-expiry");
     run("Uploading to Google Drive…", async () => {
       const f = await uploadFile(file);
-      const doc = {
+      state.docs.unshift({
         id: f.id, name: f.name, mimeType: f.mimeType, webViewLink: f.webViewLink,
         category, title, number: "", holder: "", expiryDate,
         travelDate: "", travelTime: "", place: "", lat: null, lng: null, notes: "",
         addedAt: new Date().toISOString(),
-      };
-      state.docs.unshift(doc);
+      });
       await saveDocs();
+      state.adding = false;
+      toast("Uploaded to Google Drive.");
     });
   },
   readdoc: (el) => run("Reading the document…", async () => {
@@ -426,23 +557,59 @@ const actions = {
     await saveDocs();
   }),
 
+  newtrip: () => {
+    state.form = { legs: [{ place: "", date: "", stops: [] }], end: "", prefs: "" };
+    go("newtrip");
+  },
+  addleg: () => {
+    readForm();
+    state.form.legs.push({ place: "", date: "", stops: [] });
+    render();
+    document.getElementById(`leg-place-${state.form.legs.length - 1}`).focus();
+  },
+  removeleg: (el) => {
+    readForm();
+    state.form.legs.splice(Number(el.dataset.leg), 1);
+    render();
+  },
+  addplace: (el) => {
+    const i = Number(el.dataset.leg);
+    const stop = value(`leg-stop-${i}`);
+    if (!stop) return;
+    readForm();
+    state.form.legs[i].stops.push(stop);
+    render();
+    document.getElementById(`leg-stop-${i}`).focus();
+  },
+  removeplace: (el) => {
+    readForm();
+    state.form.legs[Number(el.dataset.leg)].stops.splice(Number(el.dataset.stop), 1);
+    render();
+  },
   planai: () => {
-    state.draft = { messages: [], plan: null };
-    go("plan");
+    const problem = checkForm();
+    if (problem) return toast(problem);
+    const request = formRequest(state.form);
+    const startDate = state.form.legs[0].date;
+    state.draft = { request, startDate, messages: [], plan: null };
+    state.view = "plan";
+    run("Planning your trip…", async () => {
+      const { plan } = await callAi("plan", { request, startDate, today: today() });
+      state.draft.plan = plan;
+      state.draft.messages.push({ role: "assistant", text: plan.summary });
+    });
   },
   plansend: () => {
     const text = value("plan-input");
     if (!text) return;
     const draft = state.draft;
     draft.messages.push({ role: "user", text });
-    run(draft.plan ? "Changing the plan…" : "Planning your trip…", async () => {
+    run("Changing the plan…", async () => {
       try {
-        const body = draft.plan
-          ? { request: draft.messages[0].text, previousPlan: draft.plan, feedback: text, today: today() }
-          : { request: text, today: today() };
+        const body = { request: draft.request, startDate: draft.startDate, previousPlan: draft.plan, feedback: text, today: today() };
         const { plan } = await callAi("plan", body);
         draft.plan = plan;
-        draft.messages.push({ role: "assistant", text: `${plan.title}: ${plan.summary}` });
+        draft.messages.push({ role: "assistant", text: plan.summary });
       } catch (error) {
         draft.messages.pop();
         throw error;
@@ -454,29 +621,43 @@ const actions = {
     state.trips.unshift(trip);
     await saveTrips();
     state.draft = null;
+    state.form = null;
     state.tripId = trip.id;
     state.view = "trip";
   }),
   discard: () => {
     state.draft = null;
-    go("trips");
+    go(state.form ? "newtrip" : "trips");
   },
-  manual: () => go("manual"),
   createtrip: () => {
-    const title = value("m-title");
-    const startDate = value("m-start");
-    const endDate = value("m-end") || startDate;
-    if (!title || !startDate) return toast("Give the trip a title and a start date.");
-    if (endDate < startDate) return toast("The end date is before the start date.");
+    const problem = checkForm();
+    if (problem) return toast(problem);
+    const { legs, end } = state.form;
+    const startDate = legs[0].date;
+    const endDate = end || legs.at(-1).date;
     const days = [];
     for (let date = startDate; date <= endDate && days.length < 60; date = addDays(date, 1)) days.push({ date, items: [] });
     const trip = {
-      id: crypto.randomUUID(), title, destination: value("m-dest"), startDate, endDate,
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, summary: "", days, createdAt: new Date().toISOString(),
+      id: crypto.randomUUID(),
+      title: legs.map((l) => l.place).join(" and "),
+      destination: legs.map((l) => l.place).join(", "),
+      startDate, endDate,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      summary: "", days, createdAt: new Date().toISOString(),
     };
-    run("Saving to Google Drive…", async () => {
+    run("Finding places on the map…", async () => {
+      for (const leg of legs) {
+        const arrive = await geocode(leg.place);
+        addItemToTrip(trip, leg.date, { time: "", title: `Arrive in ${leg.place}`, place: leg.place, ...arrive, notes: "" });
+        for (const stop of leg.stops) {
+          await new Promise((r) => setTimeout(r, 1000));
+          const at = await geocode(`${stop}, ${leg.place}`);
+          addItemToTrip(trip, leg.date, { time: "", title: stop, place: `${stop}, ${leg.place}`, ...at, notes: "" });
+        }
+      }
       state.trips.unshift(trip);
       await saveTrips();
+      state.form = null;
       state.tripId = trip.id;
       state.view = "trip";
     });
@@ -510,7 +691,11 @@ const actions = {
     run("Saving…", saveTrips);
   },
   calendar: () => run("Adding to Google Calendar…", async () => {
-    await addToCalendar(currentTrip(), saveTrips);
+    try {
+      await addToCalendar(currentTrip());
+    } finally {
+      await saveTrips();
+    }
     toast("Itinerary added to Google Calendar.");
   }),
   deletetrip: () => {
@@ -549,15 +734,18 @@ app.addEventListener("click", (event) => {
 });
 
 app.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") return document.querySelector(".drawer.open") && setMenu(false);
   if (event.key !== "Enter") return;
   if (event.target.id === "ask") actions.send();
   if (event.target.id === "plan-input") actions.plansend();
+  const leg = event.target.id.match(/^leg-stop-(\d+)$/);
+  if (leg) actions.addplace({ dataset: { leg: leg[1] } });
 });
 
 app.addEventListener("input", (event) => {
   if (event.target.id !== "doc-search") return;
   const query = event.target.value.trim().toLowerCase();
-  for (const card of app.querySelectorAll(".doc")) card.hidden = !card.dataset.search.includes(query);
+  for (const card of app.querySelectorAll(".stub[data-search]")) card.hidden = !card.dataset.search.includes(query);
 });
 
 (async () => {
@@ -569,8 +757,7 @@ app.addEventListener("input", (event) => {
   }
   if (currentUser()) {
     run("Loading…", async () => {
-      state.docs = await loadJson(DOCS);
-      state.trips = await loadJson(TRIPS);
+      [state.docs, state.trips] = await Promise.all([loadJson(DOCS), loadJson(TRIPS)]);
       state.view = "docs";
     });
   }

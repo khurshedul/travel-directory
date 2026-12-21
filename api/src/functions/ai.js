@@ -94,6 +94,7 @@ class HttpError extends Error {
 async function plan(body) {
   if (typeof body.request !== "string" || !body.request.trim()) throw new HttpError(400, "request is required");
   let text = `Today is ${body.today}.\n\nTraveler's request:\n${body.request}`;
+  if (body.startDate) text += `\n\nThe journey starts on ${body.startDate}; day 1 is that date. Keep every place on the date given for it.`;
   if (body.previousPlan && body.feedback) {
     text += `\n\nCurrent plan:\n${JSON.stringify(body.previousPlan)}\n\nChange the plan like this:\n${body.feedback}`;
   }

@@ -1,0 +1,14 @@
+{
+  "name": "travel-directory-api",
+  "private": true,
+  "type": "module",
+  "main": "src/functions/*.js",
+  "scripts": {
+    "start": "func start"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
+    "@azure/functions": "^4.17.1",
+    "zod": "^4.6.7"
+  }
+}

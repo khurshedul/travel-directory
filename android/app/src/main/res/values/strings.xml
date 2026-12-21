@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Travel Directory</string>
+    <string name="title_activity_main">Travel Directory</string>
+    <string name="package_name">com.khurshedul.traveldirectory</string>
+    <string name="custom_url_scheme">com.khurshedul.traveldirectory</string>
+</resources>

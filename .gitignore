@@ -4,3 +4,4 @@ dist/
 api/local.settings.json
 android/app/build/
 android/.gradle/
+worker/.wrangler/

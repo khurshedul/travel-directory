@@ -14,6 +14,7 @@ const DAY = 24 * 60 * 60 * 1000;
 
 let session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
 let folderPromise = null;
+let refreshPromise = null;
 let jsonFileIds = {};
 
 export class AuthError extends Error {
@@ -28,23 +29,40 @@ export async function initAuth() {
 }
 
 export function currentUser() {
-  return session && session.expiresAt > Date.now() ? session.profile : null;
+  return session?.profile ?? null;
 }
 
-export function accessToken() {
-  if (!currentUser()) throw new AuthError();
-  return session.token;
+export async function accessToken() {
+  if (!session) throw new AuthError();
+  if (session.expiresAt > Date.now()) return session.token;
+  refreshPromise ??= refreshToken().finally(() => {
+    refreshPromise = null;
+  });
+  return refreshPromise;
+}
+
+async function refreshToken() {
+  try {
+    await SocialLogin.refresh({ provider: "google", options: { scopes: SCOPES } });
+    const { accessToken: token } = await SocialLogin.getAuthorizationCode({ provider: "google" });
+    if (!token) throw new Error("No access token");
+    saveSession(token, session.profile);
+    return token;
+  } catch {
+    forgetSession();
+    throw new AuthError();
+  }
+}
+
+function saveSession(token, profile) {
+  session = { token, expiresAt: Date.now() + 55 * 60 * 1000, profile };
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
 
 export async function signIn() {
   const { result } = await SocialLogin.login({ provider: "google", options: { scopes: SCOPES } });
   if (!result.accessToken?.token) throw new Error("Google did not give access to Drive and Calendar.");
-  session = {
-    token: result.accessToken.token,
-    expiresAt: Date.now() + 55 * 60 * 1000,
-    profile: { name: result.profile.name, email: result.profile.email },
-  };
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  saveSession(result.accessToken.token, { name: result.profile.name, email: result.profile.email });
 }
 
 export async function signOut() {
@@ -59,14 +77,18 @@ function forgetSession() {
   localStorage.removeItem(SESSION_KEY);
 }
 
-async function gfetch(url, options = {}) {
+async function gfetch(url, options = {}, retried = false) {
   const res = await fetch(url, {
     ...options,
-    headers: { Authorization: `Bearer ${accessToken()}`, ...options.headers },
+    headers: { Authorization: `Bearer ${await accessToken()}`, ...options.headers },
   });
   if (res.status === 401) {
-    forgetSession();
-    throw new AuthError();
+    if (retried || !session) {
+      forgetSession();
+      throw new AuthError();
+    }
+    session.expiresAt = 0;
+    return gfetch(url, options, true);
   }
   if (!res.ok) throw new Error(`Google error ${res.status}: ${await res.text()}`);
   return res;

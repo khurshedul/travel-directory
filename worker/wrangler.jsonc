@@ -1,0 +1,9 @@
+{
+  "name": "travel-directory-ai",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "ai": { "binding": "AI" },
+  "vars": {
+    "GOOGLE_CLIENT_IDS": "443839703509-2379d0dq344vt8jjjnn2ph2ue9pc3kks.apps.googleusercontent.com,443839703509-qnev823tnj5bkjs8fg3bm5ll9cep7n0r.apps.googleusercontent.com"
+  }
+}

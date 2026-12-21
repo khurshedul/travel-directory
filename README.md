@@ -3,11 +3,11 @@
 Android app (Capacitor) for travel documents and trips.
 
 - **Docs**: passport, visa, NID, tickets and hotel bookings (photo or PDF) are uploaded to a **Travel Directory** folder in the user's Google Drive. Category filter, search, AI reading (number, holder, expiry, travel date) and an expiry reminder in Google Calendar 30 days before.
-- **Trips**: plan by chatting with AI (Azure OpenAI) and approve, or create a trip yourself and add stops. Stops are shown on a map (OpenStreetMap; typed places are located with Nominatim) and can be sent to Google Calendar. Tickets and hotels from Docs can be added to a trip.
+- **Trips**: plan by chatting with AI (Cloudflare Workers AI, free tier) and approve, or create a trip yourself and add stops. Stops are shown on a map (OpenStreetMap; typed places are located with Nominatim) and can be sent to Google Calendar. Tickets and hotels from Docs can be added to a trip.
 - **Chat**: questions about the user's own trips and documents.
 - Data lives in the user's Drive as `docs.json` and `trips.json`.
 
-The app needs no hosting. Only the AI proxy in `api/` runs online: an Azure Function that reads the Azure OpenAI key from Key Vault, so the key is never inside the APK. It accepts only requests that carry a valid Google token issued to this app's OAuth clients.
+The app needs no hosting. Only the AI proxy in `worker/` runs online: a Cloudflare Worker that calls Workers AI through its binding, so there is no AI key at all, in the APK or anywhere else. It accepts only requests that carry a valid Google token issued to this app's OAuth clients. `api/` is the earlier Azure OpenAI version of the same proxy.
 
 ## Layout
 
@@ -16,7 +16,8 @@ The app needs no hosting. Only the AI proxy in `api/` runs online: an Azure Func
 | `src/` | Web app (vanilla JS + Vite) that Capacitor wraps |
 | `src/google.js` | Google sign-in, Drive and Calendar |
 | `src/ai.js` | Calls to the AI proxy |
-| `api/` | Azure Function: `POST /api/plan`, `/api/extract`, `/api/chat` |
+| `worker/` | Cloudflare Worker: `POST /api/plan`, `/api/extract`, `/api/chat` |
+| `api/` | Same API as an Azure Function with Azure OpenAI (paid alternative) |
 | `android/` | Capacitor Android project |
 
 ## Setup
@@ -34,7 +35,17 @@ The app needs no hosting. Only the AI proxy in `api/` runs online: an Azure Func
    ```
    A release/Play Store build needs another Android client with the release key's SHA-1 (and Play App Signing's SHA-1).
 
-### 2. Azure (AI proxy)
+### 2. Cloudflare (AI proxy, free)
+
+Models: `@cf/meta/llama-3.3-70b-instruct-fp8-fast` for plans, chat and PDFs (PDFs are turned into text with `env.AI.toMarkdown`), `@cf/meta/llama-4-scout-17b-16e-instruct` for photos. The Workers Free plan includes 10,000 neurons a day (reset 00:00 UTC); after that, AI requests fail until the next day and the app says so.
+
+1. `npx wrangler login` (a free Cloudflare account; the account needs a workers.dev subdomain).
+2. Put your web and Android client IDs in `GOOGLE_CLIENT_IDS` in `worker/wrangler.jsonc`. CORS allows `https://localhost` (the Android app) and `http://localhost:5173` (browser testing).
+3. `cd worker` and `npx wrangler deploy`.
+
+Current deployment: `https://travel-directory-ai.e4browser.workers.dev/api`.
+
+### 2b. Azure (paid alternative)
 
 Region: use one your subscription allows (e.g. Central India).
 
@@ -62,7 +73,7 @@ Copy `.env.example` to `.env` and fill in:
 
 ```
 VITE_GOOGLE_WEB_CLIENT_ID=<web client id>
-VITE_AI_URL=https://<function-app-name>.azurewebsites.net/api
+VITE_AI_URL=https://travel-directory-ai.<your-subdomain>.workers.dev/api
 ```
 
 ### 4. Build

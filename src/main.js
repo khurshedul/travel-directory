@@ -142,6 +142,7 @@ function shell(content, fab = "") {
       <button class="nav-item" data-action="signout">${icon("out")}Sign out</button>
     </nav>
     <main>${content}</main>
+    <footer class="credit">Developed by Khurshedul Barid</footer>
     ${fab}`;
 }
 
@@ -152,6 +153,7 @@ function signinView() {
       <h1>Travel Directory</h1>
       <p>Your passport, visa, NID and tickets in one place. Get reminded before they expire, and plan trips with or without AI.</p>
       <button class="primary wide" data-action="signin">Sign in with Google</button>
+      <p class="credit">Developed by Khurshedul Barid</p>
     </main>`;
 }
 
